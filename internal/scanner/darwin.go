@@ -1,28 +1,31 @@
 package scanner
 
 import (
-	"os"
-	"path/filepath"
 	"time"
 )
 
 func darwinItems() []CacheItem {
-	home, _ := os.UserHomeDir()
-	tmpDir := os.Getenv("TMPDIR")
+	return darwinItemsFor(LocalEnv())
+}
+
+func darwinItemsFor(env TargetEnv) []CacheItem {
+	home := env.HomeDir
+	tmpDir := env.TempDir
 	if tmpDir == "" {
-		tmpDir = os.TempDir()
+		tmpDir = "/tmp"
 	}
+	join := func(elem ...string) string { return joinTargetPath("darwin", elem...) }
 
 	return []CacheItem{
 		{
 			Name:     "시스템 사용자 캐시",
-			Path:     filepath.Join(home, "Library", "Caches"),
+			Path:     join(home, "Library", "Caches"),
 			Type:     TypeDir,
 			Category: "시스템",
 		},
 		{
 			Name:     "사용자 임시 파일 ($TMPDIR)",
-			Path:     filepath.Clean(tmpDir),
+			Path:     cleanTargetPath("darwin", tmpDir),
 			Type:     TypeDir,
 			Category: "시스템",
 			MinAge:   24 * time.Hour,
@@ -36,31 +39,31 @@ func darwinItems() []CacheItem {
 		},
 		{
 			Name:     "앱 로그",
-			Path:     filepath.Join(home, "Library", "Logs"),
+			Path:     join(home, "Library", "Logs"),
 			Type:     TypeDir,
 			Category: "시스템",
 		},
 		{
 			Name:     "Xcode DerivedData",
-			Path:     filepath.Join(home, "Library", "Developer", "Xcode", "DerivedData"),
+			Path:     join(home, "Library", "Developer", "Xcode", "DerivedData"),
 			Type:     TypeDir,
 			Category: "개발 도구",
 		},
 		{
 			Name:     "iOS 시뮬레이터 캐시",
-			Path:     filepath.Join(home, "Library", "Developer", "CoreSimulator", "Caches"),
+			Path:     join(home, "Library", "Developer", "CoreSimulator", "Caches"),
 			Type:     TypeDir,
 			Category: "개발 도구",
 		},
 		{
 			Name:     "Swift Package 캐시",
-			Path:     filepath.Join(home, "Library", "Caches", "org.swift.swiftpm"),
+			Path:     join(home, "Library", "Caches", "org.swift.swiftpm"),
 			Type:     TypeDir,
 			Category: "개발 도구",
 		},
 		{
 			Name:     "Trash",
-			Path:     filepath.Join(home, ".Trash"),
+			Path:     join(home, ".Trash"),
 			Type:     TypeDir,
 			Category: "시스템",
 		},

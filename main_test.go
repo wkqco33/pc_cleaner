@@ -10,6 +10,7 @@ import (
 
 	"github.com/wkqco33/pc_cleaner/internal/ai"
 	"github.com/wkqco33/pc_cleaner/internal/cleaner"
+	"github.com/wkqco33/pc_cleaner/internal/remote"
 	"github.com/wkqco33/pc_cleaner/internal/scanner"
 )
 
@@ -368,6 +369,80 @@ func TestRootCommand_ProvidesAutomationFlags(t *testing.T) {
 	a := newApp(&buf, strings.NewReader(""))
 	if err := a.rootCommand().Execute([]string{"--dry-run", "--yes", "--no-input", "--quiet", "--no-color"}); err != nil {
 		t.Fatalf("자동화 플래그가 인식되어야 합니다: %v", err)
+	}
+}
+
+type stubSSHRunner struct {
+	calls int
+}
+
+func (s *stubSSHRunner) Run(_ context.Context, _ remote.Options, script string) (string, string, error) {
+	s.calls++
+	if strings.Contains(script, "uname -s") {
+		return "Linux\t/home/ubuntu\t/tmp\t1000\n", "", nil
+	}
+	if strings.HasPrefix(script, "df -kP") {
+		return "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000000 400000 600000 40% /\n", "", nil
+	}
+	return "0\tOK\t4096\n", "", nil
+}
+
+func TestRootCommand_RemoteHostJSONDryRun(t *testing.T) {
+	var buf bytes.Buffer
+	a := newApp(&buf, strings.NewReader(""))
+	a.sshRunner = &stubSSHRunner{}
+
+	if err := a.rootCommand().Execute([]string{"--host", "ubuntu@srv", "--format", "json", "--dry-run"}); err != nil {
+		t.Fatalf("원격 JSON dry-run 실패: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("유효한 JSON이 아닙니다: %v\noutput=%s", err, buf.String())
+	}
+	if got["host"] != "ubuntu@srv" {
+		t.Errorf("JSON host 불일치: got %#v, want %q", got["host"], "ubuntu@srv")
+	}
+	if got["total_size"] != float64(4096) {
+		t.Errorf("JSON total_size 불일치: got %#v", got["total_size"])
+	}
+}
+
+func TestRootCommand_RemoteHostPlainDryRun(t *testing.T) {
+	var buf bytes.Buffer
+	a := newApp(&buf, strings.NewReader(""))
+	a.sshRunner = &stubSSHRunner{}
+
+	if err := a.rootCommand().Execute([]string{"--host", "ubuntu@srv", "--dry-run"}); err != nil {
+		t.Fatalf("원격 plain dry-run 실패: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "ssh: ubuntu@srv") {
+		t.Errorf("출력에 원격 호스트 배너가 포함되어야 합니다: %q", out)
+	}
+}
+
+func TestAICommand_RemoteHostDryRun(t *testing.T) {
+	var buf bytes.Buffer
+	a := newApp(&buf, strings.NewReader(""))
+	a.sshRunner = &stubSSHRunner{}
+	a.aiAnalyzer = &stubAIAnalyzer{
+		result: &ai.AnalysisResult{
+			Summary: "원격 캐시 정리 권장",
+			Recommendations: []ai.ItemRecommendation{
+				{Name: "Gradle 캐시", Clean: true, Reason: "안전하게 삭제 가능"},
+			},
+		},
+	}
+
+	if err := a.rootCommand().Execute([]string{"ai", "--host", "ubuntu@srv", "--dry-run"}); err != nil {
+		t.Fatalf("원격 AI dry-run 실패: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "ssh: ubuntu@srv") {
+		t.Errorf("AI 출력에 원격 호스트 표시가 있어야 합니다: %q", out)
+	}
+	if !strings.Contains(out, "원격 캐시 정리 권장") {
+		t.Errorf("AI 요약이 출력되어야 합니다: %q", out)
 	}
 }
 

@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"sort"
 	"strings"
 
 	"github.com/wkqco33/pc_cleaner/internal/ai"
 	"github.com/wkqco33/pc_cleaner/internal/cleaner"
+	"github.com/wkqco33/pc_cleaner/internal/remote"
 	"github.com/wkqco33/pc_cleaner/internal/scanner"
 	"github.com/wkqco33/pc_cleaner/internal/ui"
 	"github.com/wkqco33/wcli"
@@ -34,6 +34,31 @@ type app struct {
 	status     io.Writer
 	in         io.Reader
 	aiAnalyzer aiAnalyzer
+	sshRunner  remote.SSHRunner
+}
+
+type targetSession struct {
+	hostLabel string
+	scan      scanner.Backend
+	clean     cleaner.Backend
+}
+
+func (a *app) resolveTarget(opts remote.Options) (*targetSession, error) {
+	if strings.TrimSpace(opts.Host) == "" {
+		return &targetSession{
+			scan:  scanner.NewLocalBackend(),
+			clean: cleaner.NewLocalBackend(),
+		}, nil
+	}
+	b, err := remote.NewSSHBackend(context.Background(), a.sshRunner, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &targetSession{
+		hostLabel: b.Host(),
+		scan:      b,
+		clean:     b,
+	}, nil
 }
 
 func newApp(out io.Writer, in io.Reader) *app {
@@ -61,6 +86,9 @@ func (a *app) rootCommand() *wcli.Command {
 	var quiet bool
 	var noColor bool
 	var format string
+	var sshHost string
+	var sshPort int
+	var sshIdentity string
 
 	cmd := &wcli.Command{
 		Use:     "pcc",
@@ -68,8 +96,9 @@ func (a *app) rootCommand() *wcli.Command {
 		Long:    "macOS / Windows / Linux에서 캐시 및 임시 파일을 정리해 디스크 공간을 확보합니다.",
 		Version: version,
 		Run: func(ctx *wcli.Context) error {
+			sshOpts := remote.Options{Host: sshHost, Port: sshPort, IdentityFile: sshIdentity}
 			if format == "json" {
-				return a.cleanJSON(dryRun, skipList, autoYes, noInput)
+				return a.cleanJSONTarget(dryRun, skipList, autoYes, noInput, sshOpts)
 			}
 			if format != "" && format != "plain" {
 				return fmt.Errorf("지원하지 않는 출력 형식: %q", format)
@@ -82,7 +111,7 @@ func (a *app) rootCommand() *wcli.Command {
 				rich.NoColor = true
 			}
 			defer func() { rich.NoColor = previousNoColor }()
-			return a.clean(dryRun, skipList, autoYes, noInput)
+			return a.cleanTarget(dryRun, skipList, autoYes, noInput, sshOpts)
 		},
 	}
 
@@ -93,33 +122,49 @@ func (a *app) rootCommand() *wcli.Command {
 	cmd.Flags().BoolVar(&noColor, "no-color", "", false, "색상 출력을 끔")
 	cmd.Flags().StringVar(&format, "format", "", "plain", "출력 형식 (plain, json)")
 	cmd.Flags().StringVar(&skipList, "skip", "", "", "건너뛸 항목 (쉼표 구분, 예: gradle,pip,docker)")
+	cmd.Flags().StringVar(&sshHost, "host", "H", "", "원격 SSH 대상 호스트 (예: user@host 또는 ~/.ssh/config 별칭)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", "", 0, "원격 SSH 포트")
+	cmd.Flags().StringVar(&sshIdentity, "ssh-identity", "", "", "원격 SSH 개인키 경로")
 
 	cmd.AddCommand(a.aiCommand())
 	cmd.AddCommand(wcli.NewCompletionCommand(cmd))
 	return cmd
 }
 
-// clean runs the full scan → review → confirm → clean pipeline.
+// clean runs the full scan → review → confirm → clean pipeline on the local host.
 func (a *app) clean(dryRun bool, skipList string, autoYes, noInput bool) error {
-	rich.Fprintln(a.status, "[bold][cyan]PC Cleaner v%s — %s[/cyan][/bold]", version, runtime.GOOS)
+	return a.cleanTarget(dryRun, skipList, autoYes, noInput, remote.Options{})
+}
 
-	items := scanner.GetItems()
+func (a *app) cleanTarget(dryRun bool, skipList string, autoYes, noInput bool, sshOpts remote.Options) error {
+	target, err := a.resolveTarget(sshOpts)
+	if err != nil {
+		return err
+	}
+	env := target.scan.Env()
+	targetSuffix := env.GOOS
+	if target.hostLabel != "" {
+		targetSuffix = fmt.Sprintf("%s (ssh: %s)", env.GOOS, target.hostLabel)
+	}
+	rich.Fprintln(a.status, "[bold][cyan]PC Cleaner v%s — %s[/cyan][/bold]", version, targetSuffix)
+
+	items := scanner.GetItemsFor(env)
 	items = filterItems(items, skipList)
 
 	rich.Fprintln(a.status, "  [cyan]ℹ[/cyan] 총 %d개 항목 스캔 중...", len(items))
 	fmt.Fprintln(a.status)
 
-	results := scanner.Scan(items)
+	results := target.scan.Scan(items)
 	a.printScanTable(results)
 
 	cleanable := filterCleanable(results)
 	if len(cleanable) == 0 {
-		a.printNoCleanable()
+		a.printNoCleanable(target.scan)
 		return nil
 	}
 
 	totalSize := totalScanSize(cleanable)
-	diskInfo, diskErr := scanner.GetDiskUsage("")
+	diskInfo, diskErr := target.scan.DiskUsage("")
 
 	if dryRun {
 		if diskErr == nil {
@@ -131,7 +176,7 @@ func (a *app) clean(dryRun bool, skipList string, autoYes, noInput bool) error {
 		}
 		rich.Fprintln(a.out, "  [yellow]⚠ [DRY-RUN] 정리 가능 용량: [bold]%s[/bold][/yellow]",
 			ui.FormatBytes(totalSize))
-		cleaner.CleanTo(a.out, cleanable, true)
+		target.clean.CleanTo(a.out, cleanable, true)
 		return nil
 	}
 
@@ -148,7 +193,11 @@ func (a *app) clean(dryRun bool, skipList string, autoYes, noInput bool) error {
 		return errInputRequired
 	}
 	if !autoYes {
-		ok, err := rich.FConfirm(a.status, a.in, "삭제를 진행하시겠습니까?", false)
+		confirmPrompt := "삭제를 진행하시겠습니까?"
+		if target.hostLabel != "" {
+			confirmPrompt = fmt.Sprintf("[%s] 삭제를 진행하시겠습니까?", target.hostLabel)
+		}
+		ok, err := rich.FConfirm(a.status, a.in, confirmPrompt, false)
 		if err != nil {
 			return err
 		}
@@ -160,13 +209,16 @@ func (a *app) clean(dryRun bool, skipList string, autoYes, noInput bool) error {
 	}
 
 	fmt.Fprintln(a.out)
-	cleaned := cleaner.CleanTo(a.out, cleanable, false)
+	cleaned := target.clean.CleanTo(a.out, cleanable, false)
 	a.printReport(cleaned)
 	return nil
 }
 
-func (a *app) printNoCleanable() {
-	if diskInfo, err := scanner.GetDiskUsage(""); err == nil {
+func (a *app) printNoCleanable(scanBackend scanner.Backend) {
+	if scanBackend == nil {
+		scanBackend = scanner.NewLocalBackend()
+	}
+	if diskInfo, err := scanBackend.DiskUsage(""); err == nil {
 		fmt.Fprintf(a.out, "  디스크 공간: 전체 %s | 사용 가능 %s\n\n",
 			ui.FormatBytes(int64(diskInfo.Total)),
 			ui.FormatBytes(int64(diskInfo.Available)),
@@ -185,6 +237,7 @@ type jsonScanItem struct {
 
 type jsonReport struct {
 	Version        string           `json:"version"`
+	Host           string           `json:"host,omitempty"`
 	DryRun         bool             `json:"dry_run"`
 	Items          []jsonScanItem   `json:"items"`
 	CleanableCount int              `json:"cleanable_count"`
@@ -195,6 +248,10 @@ type jsonReport struct {
 }
 
 func renderJSON(out io.Writer, results []scanner.ScanResult, cleaned []cleaner.Result, dryRun bool) error {
+	return renderJSONWithHost(out, "", results, cleaned, dryRun)
+}
+
+func renderJSONWithHost(out io.Writer, host string, results []scanner.ScanResult, cleaned []cleaner.Result, dryRun bool) error {
 	items := make([]jsonScanItem, 0, len(results))
 	for _, result := range results {
 		item := jsonScanItem{Name: result.Item.Name, Category: result.Item.Category, Exists: result.Exists, Size: result.Size}
@@ -218,7 +275,7 @@ func renderJSON(out io.Writer, results []scanner.ScanResult, cleaned []cleaner.R
 		}
 	}
 	return json.NewEncoder(out).Encode(jsonReport{
-		Version: version, DryRun: dryRun, Items: items,
+		Version: version, Host: host, DryRun: dryRun, Items: items,
 		CleanableCount: len(cleanableResults(results)), TotalSize: totalSize,
 		SuccessCount: successCount, FailedCount: failedCount, Cleaned: cleaned,
 	})
@@ -229,17 +286,25 @@ func cleanableResults(results []scanner.ScanResult) []scanner.ScanResult {
 }
 
 func (a *app) cleanJSON(dryRun bool, skipList string, autoYes, noInput bool) error {
-	items := filterItems(scanner.GetItems(), skipList)
-	results := scanner.Scan(items)
+	return a.cleanJSONTarget(dryRun, skipList, autoYes, noInput, remote.Options{})
+}
+
+func (a *app) cleanJSONTarget(dryRun bool, skipList string, autoYes, noInput bool, sshOpts remote.Options) error {
+	target, err := a.resolveTarget(sshOpts)
+	if err != nil {
+		return err
+	}
+	items := filterItems(scanner.GetItemsFor(target.scan.Env()), skipList)
+	results := target.scan.Scan(items)
 	cleanable := filterCleanable(results)
 	if !dryRun && !autoYes {
 		return errInputRequired
 	}
 	var cleaned []cleaner.Result
 	if autoYes && !dryRun {
-		cleaned = cleaner.CleanTo(io.Discard, cleanable, false)
+		cleaned = target.clean.CleanTo(io.Discard, cleanable, false)
 	}
-	return renderJSON(a.out, results, cleaned, dryRun)
+	return renderJSONWithHost(a.out, target.hostLabel, results, cleaned, dryRun)
 }
 
 // filterItems removes items whose name contains any of the skip keywords.
@@ -376,15 +441,18 @@ func (a *app) printReport(results []cleaner.Result) {
 // aiCommand builds the "pcc ai" subcommand.
 func (a *app) aiCommand() *wcli.Command {
 	var (
-		dryRun   bool
-		autoYes  bool
-		skipList string
-		model    string
-		endpoint string
-		provider string
-		noInput  bool
-		quiet    bool
-		noColor  bool
+		dryRun      bool
+		autoYes     bool
+		skipList    string
+		model       string
+		endpoint    string
+		provider    string
+		noInput     bool
+		quiet       bool
+		noColor     bool
+		sshHost     string
+		sshPort     int
+		sshIdentity string
 	)
 
 	cmd := &wcli.Command{
@@ -401,7 +469,8 @@ func (a *app) aiCommand() *wcli.Command {
 			}
 			defer func() { rich.NoColor = previousNoColor }()
 			userPrompt := strings.Join(ctx.Args, " ")
-			return a.cleanAI(dryRun, autoYes, skipList, provider, endpoint, model, userPrompt, noInput)
+			sshOpts := remote.Options{Host: sshHost, Port: sshPort, IdentityFile: sshIdentity}
+			return a.cleanAITarget(dryRun, autoYes, skipList, provider, endpoint, model, userPrompt, noInput, sshOpts)
 		},
 	}
 
@@ -414,26 +483,42 @@ func (a *app) aiCommand() *wcli.Command {
 	cmd.Flags().StringVar(&model, "model", "", getEnvOrDefault("PCC_AI_MODEL", ai.DefaultModel), "사용할 AI 모델")
 	cmd.Flags().StringVar(&endpoint, "endpoint", "", getEnvOrDefault("PCC_AI_ENDPOINT", ai.DefaultBaseURL), "LLM API 엔드포인트 URL")
 	cmd.Flags().StringVar(&provider, "provider", "", getEnvOrDefault("PCC_AI_PROVIDER", string(ai.DefaultProvider)), "LLM 프로바이더 (ollama, openai)")
+	cmd.Flags().StringVar(&sshHost, "host", "H", "", "원격 SSH 대상 호스트 (예: user@host 또는 ~/.ssh/config 별칭)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", "", 0, "원격 SSH 포트")
+	cmd.Flags().StringVar(&sshIdentity, "ssh-identity", "", "", "원격 SSH 개인키 경로")
 
 	return cmd
 }
 
 // cleanAI executes the AI-assisted scan → analyze → confirm → clean pipeline.
 func (a *app) cleanAI(dryRun, autoYes bool, skipList, provider, endpoint, model, prompt string, noInput bool) error {
-	rich.Fprintln(a.status, "[bold][cyan]PC Cleaner AI — AI 디스크 분석 및 스마트 정리[/cyan][/bold]")
+	return a.cleanAITarget(dryRun, autoYes, skipList, provider, endpoint, model, prompt, noInput, remote.Options{})
+}
+
+func (a *app) cleanAITarget(dryRun, autoYes bool, skipList, provider, endpoint, model, prompt string, noInput bool, sshOpts remote.Options) error {
+	target, err := a.resolveTarget(sshOpts)
+	if err != nil {
+		return err
+	}
+	env := target.scan.Env()
+	headerSuffix := ""
+	if target.hostLabel != "" {
+		headerSuffix = fmt.Sprintf(" (%s, ssh: %s)", env.GOOS, target.hostLabel)
+	}
+	rich.Fprintln(a.status, "[bold][cyan]PC Cleaner AI — AI 디스크 분석 및 스마트 정리%s[/cyan][/bold]", headerSuffix)
 	if prompt != "" {
 		rich.Fprintln(a.status, "  [dim]지시사항: %s[/dim]", prompt)
 	}
 
-	items := scanner.GetItems()
+	items := scanner.GetItemsFor(env)
 	items = filterItems(items, skipList)
 
 	rich.Fprintln(a.status, "  [cyan]ℹ[/cyan] 총 %d개 항목 스캔 중...", len(items))
-	scanResults := scanner.Scan(items)
+	scanResults := target.scan.Scan(items)
 
 	cleanable := filterCleanable(scanResults)
 	if len(cleanable) == 0 {
-		a.printNoCleanable()
+		a.printNoCleanable(target.scan)
 		return nil
 	}
 
@@ -476,7 +561,7 @@ func (a *app) cleanAI(dryRun, autoYes bool, skipList, provider, endpoint, model,
 	}
 
 	totalSize := totalScanSize(recommendedToClean)
-	diskInfo, diskErr := scanner.GetDiskUsage("")
+	diskInfo, diskErr := target.scan.DiskUsage("")
 
 	if dryRun {
 		if diskErr == nil {
@@ -488,7 +573,7 @@ func (a *app) cleanAI(dryRun, autoYes bool, skipList, provider, endpoint, model,
 		}
 		rich.Fprintln(a.out, "  [yellow]⚠ [DRY-RUN] 정리 권장 용량: [bold]%s[/bold][/yellow]",
 			ui.FormatBytes(totalSize))
-		cleaner.CleanTo(a.out, recommendedToClean, true)
+		target.clean.CleanTo(a.out, recommendedToClean, true)
 		return nil
 	}
 
@@ -505,7 +590,11 @@ func (a *app) cleanAI(dryRun, autoYes bool, skipList, provider, endpoint, model,
 		if noInput || !isInteractive(a.in) {
 			return errInputRequired
 		}
-		ok, err := rich.FConfirm(a.status, a.in, "AI가 추천한 항목들의 삭제를 진행하시겠습니까?", false)
+		confirmPrompt := "AI가 추천한 항목들의 삭제를 진행하시겠습니까?"
+		if target.hostLabel != "" {
+			confirmPrompt = fmt.Sprintf("[%s] AI가 추천한 항목들의 삭제를 진행하시겠습니까?", target.hostLabel)
+		}
+		ok, err := rich.FConfirm(a.status, a.in, confirmPrompt, false)
 		if err != nil {
 			return err
 		}
@@ -517,7 +606,7 @@ func (a *app) cleanAI(dryRun, autoYes bool, skipList, provider, endpoint, model,
 	}
 
 	fmt.Fprintln(a.out)
-	cleaned := cleaner.CleanTo(a.out, recommendedToClean, false)
+	cleaned := target.clean.CleanTo(a.out, recommendedToClean, false)
 	a.printReport(cleaned)
 	return nil
 }

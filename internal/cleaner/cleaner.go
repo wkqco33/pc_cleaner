@@ -6,13 +6,32 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/wkqco33/pc_cleaner/internal/scanner"
 	"github.com/wkqco33/wcli/rich"
 )
+
+// Backend abstracts cleaning operations for local or remote targets.
+type Backend interface {
+	CleanTo(out io.Writer, results []scanner.ScanResult, dryRun bool) []Result
+}
+
+// LocalBackend executes cleanups on the local host.
+type LocalBackend struct{}
+
+// NewLocalBackend returns a Backend operating on the local machine.
+func NewLocalBackend() *LocalBackend {
+	return &LocalBackend{}
+}
+
+func (b *LocalBackend) CleanTo(out io.Writer, results []scanner.ScanResult, dryRun bool) []Result {
+	return CleanTo(out, results, dryRun)
+}
 
 // Result holds the outcome of cleaning a single item.
 type Result struct {
@@ -82,17 +101,33 @@ func CleanTo(out io.Writer, results []scanner.ScanResult, dryRun bool) []Result 
 }
 
 func validateTarget(item scanner.CacheItem) error {
+	home, _ := os.UserHomeDir()
+	return ValidateTargetFor(item, home, runtime.GOOS)
+}
+
+// ValidateTargetFor ensures item.Path is safe to clean against the given homeDir and OS.
+func ValidateTargetFor(item scanner.CacheItem, homeDir, goos string) error {
 	if item.Type != scanner.TypeDir && item.Type != scanner.TypeGlob {
 		return nil
 	}
 	if strings.TrimSpace(item.Path) == "" {
 		return fmt.Errorf("삭제 경로가 비어 있습니다")
 	}
+	if goos != "windows" {
+		cleaned := path.Clean(item.Path)
+		if cleaned == "/" || cleaned == "." {
+			return fmt.Errorf("위험한 삭제 경로를 거부했습니다: %q", item.Path)
+		}
+		if homeDir != "" && cleaned == path.Clean(homeDir) {
+			return fmt.Errorf("홈 디렉터리 전체 삭제를 거부했습니다")
+		}
+		return nil
+	}
 	cleaned := filepath.Clean(item.Path)
 	if cleaned == string(filepath.Separator) || cleaned == "." {
 		return fmt.Errorf("위험한 삭제 경로를 거부했습니다: %q", item.Path)
 	}
-	if home, err := os.UserHomeDir(); err == nil && cleaned == filepath.Clean(home) {
+	if homeDir != "" && strings.EqualFold(cleaned, filepath.Clean(homeDir)) {
 		return fmt.Errorf("홈 디렉터리 전체 삭제를 거부했습니다")
 	}
 	return nil
@@ -270,27 +305,34 @@ func pathSize(path string) int64 {
 	return total
 }
 
-// runCommand executes an external command.
-func runCommand(args []string) (bool, error) {
+// ValidateCommand checks whether args are in the allowed cleanup command whitelist.
+func ValidateCommand(args []string) error {
 	if len(args) == 0 {
-		return false, fmt.Errorf("명령어 없음")
+		return fmt.Errorf("명령어 없음")
 	}
-
-	var cmd *exec.Cmd
 	switch filepath.Base(args[0]) {
 	case "docker":
 		if !sameArgs(args, "docker", "system", "prune", "-f") {
-			return false, fmt.Errorf("허용되지 않은 docker 인자")
+			return fmt.Errorf("허용되지 않은 docker 인자")
 		}
 	case "journalctl":
 		if !sameArgs(args, "journalctl", "--vacuum-size=100M") {
-			return false, fmt.Errorf("허용되지 않은 journalctl 인자")
+			return fmt.Errorf("허용되지 않은 journalctl 인자")
 		}
 	case "whoami", "echo":
 		// 테스트 및 안전한 진단 명령.
 	default:
-		return false, fmt.Errorf("허용되지 않은 정리 명령: %q", args[0])
+		return fmt.Errorf("허용되지 않은 정리 명령: %q", args[0])
 	}
+	return nil
+}
+
+// runCommand executes an external command.
+func runCommand(args []string) (bool, error) {
+	if err := ValidateCommand(args); err != nil {
+		return false, err
+	}
+	var cmd *exec.Cmd
 	switch filepath.Base(args[0]) {
 	case "docker":
 		cmd = exec.Command("docker", args[1:]...)

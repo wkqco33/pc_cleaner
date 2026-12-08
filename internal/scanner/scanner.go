@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -43,22 +43,31 @@ type ScanResult struct {
 
 // GetItems returns all cache items applicable to the current OS.
 func GetItems() []CacheItem {
-	items := commonItems()
-	switch runtime.GOOS {
-	case "darwin":
-		items = append(items, darwinItems()...)
-	case "windows":
-		items = append(items, windowsItems()...)
-	case "linux":
-		items = append(items, linuxItems()...)
-	}
-	return dedupNested(items)
+	return GetItemsFor(LocalEnv())
 }
 
-// dedupNested drops directory items whose path is nested under another
+// GetItemsFor returns all cache items applicable to the given TargetEnv.
+func GetItemsFor(env TargetEnv) []CacheItem {
+	items := commonItemsFor(env)
+	switch env.GOOS {
+	case "darwin":
+		items = append(items, darwinItemsFor(env)...)
+	case "windows":
+		items = append(items, windowsItemsFor(env)...)
+	case "linux":
+		items = append(items, linuxItemsFor(env)...)
+	}
+	return dedupNestedFor(items, env.GOOS)
+}
+
+func dedupNested(items []CacheItem) []CacheItem {
+	return dedupNestedFor(items, LocalEnv().GOOS)
+}
+
+// dedupNestedFor drops directory items whose path is nested under another
 // listed directory item (e.g. ~/Library/Caches/org.swift.swiftpm under
 // ~/Library/Caches) to avoid double-counting and double-deletion.
-func dedupNested(items []CacheItem) []CacheItem {
+func dedupNestedFor(items []CacheItem, goos string) []CacheItem {
 	out := make([]CacheItem, 0, len(items))
 	for i, item := range items {
 		if item.Type == TypeDir && item.Path != "" {
@@ -67,7 +76,7 @@ func dedupNested(items []CacheItem) []CacheItem {
 				if i == j || other.Type != TypeDir || other.Path == "" {
 					continue
 				}
-				if isAncestor(other.Path, item.Path) {
+				if isAncestorFor(goos, other.Path, item.Path) {
 					nested = true
 					break
 				}
@@ -81,14 +90,26 @@ func dedupNested(items []CacheItem) []CacheItem {
 	return out
 }
 
-// isAncestor reports whether parent is a strict ancestor directory of child.
 func isAncestor(parent, child string) bool {
-	p := filepath.Clean(parent)
-	c := filepath.Clean(child)
+	return isAncestorFor(LocalEnv().GOOS, parent, child)
+}
+
+// isAncestorFor reports whether parent is a strict ancestor directory of child.
+func isAncestorFor(goos, parent, child string) bool {
+	if goos == "windows" {
+		p := cleanTargetPath("windows", parent)
+		c := cleanTargetPath("windows", child)
+		if strings.EqualFold(p, c) {
+			return false
+		}
+		return strings.HasPrefix(strings.ToLower(c), strings.ToLower(p)+`\`)
+	}
+	p := path.Clean(parent)
+	c := path.Clean(child)
 	if p == c {
 		return false
 	}
-	return strings.HasPrefix(c, p+string(os.PathSeparator))
+	return strings.HasPrefix(c, p+"/")
 }
 
 // Scan calculates sizes for all items concurrently.

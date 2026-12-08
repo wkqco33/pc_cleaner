@@ -1,19 +1,19 @@
 package scanner
 
-import (
-	"os"
-	"path/filepath"
-)
-
 func windowsItems() []CacheItem {
-	home, _ := os.UserHomeDir()
-	localAppData := os.Getenv("LOCALAPPDATA")
+	return windowsItemsFor(LocalEnv())
+}
+
+func windowsItemsFor(env TargetEnv) []CacheItem {
+	home := env.HomeDir
+	join := func(elem ...string) string { return joinTargetPath("windows", elem...) }
+	localAppData := env.LocalAppData
 	if localAppData == "" {
-		localAppData = filepath.Join(home, "AppData", "Local")
+		localAppData = join(home, "AppData", "Local")
 	}
-	temp := os.Getenv("TEMP")
+	temp := env.WinTemp
 	if temp == "" {
-		temp = filepath.Join(localAppData, "Temp")
+		temp = join(localAppData, "Temp")
 	}
 
 	return []CacheItem{
@@ -46,7 +46,7 @@ func windowsItems() []CacheItem {
 		},
 		{
 			Name:     "IE/레거시 WinINet 캐시",
-			Path:     filepath.Join(localAppData, "Microsoft", "Windows", "INetCache"),
+			Path:     join(localAppData, "Microsoft", "Windows", "INetCache"),
 			Type:     TypeDir,
 			Category: "브라우저",
 		},
@@ -54,26 +54,26 @@ func windowsItems() []CacheItem {
 			// Explorer 폴더 전체가 아닌 썸네일/아이콘 캐시 DB만 대상.
 			// 실행 중 explorer.exe가 잠근 파일은 부분 실패로 처리됨.
 			Name:     "Windows Thumbnail/Icon 캐시",
-			Path:     filepath.Join(localAppData, "Microsoft", "Windows", "Explorer", "*cache_*.db"),
+			Path:     join(localAppData, "Microsoft", "Windows", "Explorer", "*cache_*.db"),
 			Type:     TypeGlob,
 			Category: "시스템",
 		},
 		// --- 브라우저 (프로필별 캐시) ---
 		{
 			Name:     "Edge 캐시",
-			Path:     filepath.Join(localAppData, "Microsoft", "Edge", "User Data", "*", "Cache"),
+			Path:     join(localAppData, "Microsoft", "Edge", "User Data", "*", "Cache"),
 			Type:     TypeGlob,
 			Category: "브라우저",
 		},
 		{
 			Name:     "Chrome 캐시",
-			Path:     filepath.Join(localAppData, "Google", "Chrome", "User Data", "*", "Cache"),
+			Path:     join(localAppData, "Google", "Chrome", "User Data", "*", "Cache"),
 			Type:     TypeGlob,
 			Category: "브라우저",
 		},
 		{
 			Name:     "Firefox 캐시",
-			Path:     filepath.Join(localAppData, "Mozilla", "Firefox", "Profiles", "*", "cache2"),
+			Path:     join(localAppData, "Mozilla", "Firefox", "Profiles", "*", "cache2"),
 			Type:     TypeGlob,
 			Category: "브라우저",
 		},

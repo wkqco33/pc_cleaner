@@ -57,6 +57,11 @@ go build -o pcc .
 # 스크립트용 JSON 출력
 ./pcc --format json --dry-run
 ./pcc --format json --yes
+
+# 원격 SSH 호스트 대상 분석/정리 (Linux/macOS 원격 지원, SSH 키/에이전트 인증 필요)
+./pcc --host user@server --dry-run
+./pcc --host myserver --ssh-port 2222 --ssh-identity ~/.ssh/id_ed25519 --yes
+./pcc ai --host user@server --dry-run
 ```
 
 ## AI 스마트 정리 (`pcc ai`)

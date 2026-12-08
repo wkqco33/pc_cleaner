@@ -1,19 +1,21 @@
 package scanner
 
 import (
-	"os"
-	"path/filepath"
 	"time"
 )
 
 func linuxItems() []CacheItem {
-	home, _ := os.UserHomeDir()
-	cache := filepath.Join(home, ".cache")
+	return linuxItemsFor(LocalEnv())
+}
+
+func linuxItemsFor(env TargetEnv) []CacheItem {
+	cache := joinTargetPath("linux", env.HomeDir, ".cache")
+	join := func(elem ...string) string { return joinTargetPath("linux", elem...) }
 
 	return []CacheItem{
 		{
 			Name:     "Thumbnail 캐시",
-			Path:     filepath.Join(cache, "thumbnails"),
+			Path:     join(cache, "thumbnails"),
 			Type:     TypeDir,
 			Category: "시스템",
 		},
@@ -40,19 +42,19 @@ func linuxItems() []CacheItem {
 		// --- 브라우저 (프로필별 캐시) ---
 		{
 			Name:     "Chrome 캐시",
-			Path:     filepath.Join(cache, "google-chrome", "*", "Cache"),
+			Path:     join(cache, "google-chrome", "*", "Cache"),
 			Type:     TypeGlob,
 			Category: "브라우저",
 		},
 		{
 			Name:     "Chromium 캐시",
-			Path:     filepath.Join(cache, "chromium", "*", "Cache"),
+			Path:     join(cache, "chromium", "*", "Cache"),
 			Type:     TypeGlob,
 			Category: "브라우저",
 		},
 		{
 			Name:     "Firefox 캐시",
-			Path:     filepath.Join(cache, "mozilla", "firefox", "*", "cache2"),
+			Path:     join(cache, "mozilla", "firefox", "*", "cache2"),
 			Type:     TypeGlob,
 			Category: "브라우저",
 		},
