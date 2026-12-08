@@ -21,6 +21,17 @@ func isAbsDrivePath(path string) bool {
 	return absDrivePattern.MatchString(filepath.Clean(path))
 }
 
+func isSystemTempPath(path string) bool {
+	clean := filepath.Clean(path)
+	if clean == "/tmp" || clean == "/var/tmp" || clean == filepath.Clean(os.TempDir()) {
+		return true
+	}
+	if tmpDir := os.Getenv("TMPDIR"); tmpDir != "" && clean == filepath.Clean(tmpDir) {
+		return true
+	}
+	return false
+}
+
 // 각 OS별 항목 목록 함수는 build tag 없이 모든 플랫폼에서 컴파일되므로
 // 실행 환경과 무관하게 불변식(invariant)을 검증할 수 있다.
 
@@ -90,7 +101,7 @@ func TestOSItems_PathsDerivedFromHome(t *testing.T) {
 				continue
 			}
 			clean := filepath.Clean(it.Path)
-			if !strings.HasPrefix(clean, home) && !isAbsDrivePath(clean) {
+			if !strings.HasPrefix(clean, home) && !isAbsDrivePath(clean) && !isSystemTempPath(clean) {
 				t.Errorf("%s(%q): 경로 %q 가 홈(%q) 하위가 아닙니다", tc.name, it.Name, it.Path, home)
 			}
 		}
@@ -102,11 +113,15 @@ func TestDarwinItems_HasExpected(t *testing.T) {
 	items := darwinItems()
 	assertHasItem(t, items, "Trash")
 	assertHasItem(t, items, "Xcode DerivedData")
+	assertHasTempItem(t, items, "사용자 임시 파일 ($TMPDIR)")
+	assertHasTempItem(t, items, "/tmp 임시 파일")
 }
 
 func TestLinuxItems_HasExpected(t *testing.T) {
 	items := linuxItems()
 	assertHasItem(t, items, "Thumbnail 캐시")
+	assertHasTempItem(t, items, "/tmp 임시 파일")
+	assertHasTempItem(t, items, "/var/tmp 임시 파일")
 }
 
 func TestWindowsItems_HasExpected(t *testing.T) {
@@ -135,4 +150,17 @@ func assertHasItem(t *testing.T, items []CacheItem, want string) {
 		}
 	}
 	t.Errorf("기대 항목 %q 이 목록에 없습니다", want)
+}
+
+func assertHasTempItem(t *testing.T, items []CacheItem, want string) {
+	t.Helper()
+	for _, it := range items {
+		if it.Name == want {
+			if it.MinAge <= 0 {
+				t.Errorf("임시 파일 항목 %q 는 안전한 정리를 위해 MinAge > 0 이어야 합니다", want)
+			}
+			return
+		}
+	}
+	t.Errorf("기대 임시 파일 항목 %q 이 목록에 없습니다", want)
 }

@@ -87,6 +87,7 @@ LLM(기본값: Ollama)을 활용하여 캐시 항목들의 위험도를 평가�
 
 - `~/Library/Caches` — 사용자 캐시
 - `~/Library/Logs` — 앱 로그
+- `$TMPDIR`, `/tmp` — 24시간 이상 경과한 임시 파일 (소켓·심볼릭 링크 제외)
 - `~/Library/Developer/Xcode/DerivedData` — Xcode 빌드 캐시
 - `~/Library/Developer/CoreSimulator/Caches` — iOS 시뮬레이터 캐시
 - `~/.Trash` — 휴지통
@@ -100,7 +101,7 @@ LLM(기본값: Ollama)을 활용하여 캐시 항목들의 위험도를 평가�
 ### Linux
 
 - `~/.cache/thumbnails` — 썸네일 캐시
-- `/tmp`, `/var/tmp` — 임시 파일
+- `/tmp` (24시간 이상), `/var/tmp` (7일 이상) — 경과한 임시 파일 (소켓·심볼릭 링크 제외)
 - `journalctl --vacuum-size` — 저널 로그 정리
 
 ### 공통 (개발 도구)

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ItemType classifies a cache item's cleanup method.
@@ -27,7 +28,8 @@ type CacheItem struct {
 	Command       []string // TypeCommand일 때 사용
 	Type          ItemType
 	Category      string
-	RequiresAdmin bool // 관리자/root 권한이 있어야 삭제 가능한 경로
+	RequiresAdmin bool          // 관리자/root 권한이 있어야 삭제 가능한 경로
+	MinAge        time.Duration // 0보다 크면 해당 기간 이상 수정되지 않은 일반 파일만 정리 (소켓/링크 제외)
 }
 
 // ScanResult holds scan output for a single CacheItem.
@@ -168,7 +170,11 @@ func scanItem(item CacheItem) ScanResult {
 		}
 		res.Exists = true
 		if info.IsDir() {
-			res.Size = dirSize(item.Path)
+			if item.MinAge > 0 {
+				res.Size = dirSizeWithMinAge(item.Path, item.MinAge)
+			} else {
+				res.Size = dirSize(item.Path)
+			}
 		} else {
 			res.Size = info.Size()
 		}
@@ -187,6 +193,30 @@ func dirSize(path string) int64 {
 			if err == nil {
 				total += info.Size()
 			}
+		}
+		return nil
+	})
+	return total
+}
+
+// dirSizeWithMinAge sums sizes of regular files older than minAge, skipping symlinks and special files.
+func dirSizeWithMinAge(path string, minAge time.Duration) int64 {
+	cutoff := time.Now().Add(-minAge)
+	var total int64
+	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // 접근 불가 항목은 skip
+		}
+		mode := d.Type()
+		if mode&os.ModeSymlink != 0 || d.IsDir() || !mode.IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if !info.ModTime().After(cutoff) {
+			total += info.Size()
 		}
 		return nil
 	})

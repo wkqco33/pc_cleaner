@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wkqco33/pc_cleaner/internal/cleaner"
 	"github.com/wkqco33/pc_cleaner/internal/scanner"
@@ -184,6 +185,94 @@ func TestClean_Glob(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(base, "p1", "Cache")); os.IsNotExist(err) {
 		t.Error("캐시 디렉토리 자체는 유지되어야 합니다")
+	}
+}
+
+// TestClean_DirWithMinAge: MinAge가 설정된 경우 오래된 일반 파일과 빈 오래된 하위 디렉토리만 삭제해야 함
+func TestClean_DirWithMinAge(t *testing.T) {
+	dir := t.TempDir()
+	oldFile := filepath.Join(dir, "old.tmp")
+	recentFile := filepath.Join(dir, "recent.tmp")
+	oldEmptySub := filepath.Join(dir, "old_sub")
+	mixedSub := filepath.Join(dir, "mixed_sub")
+
+	if err := os.Mkdir(oldEmptySub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mixedSub, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	oldInEmptySub := filepath.Join(oldEmptySub, "a.tmp")
+	oldInMixedSub := filepath.Join(mixedSub, "b.tmp")
+	recentInMixedSub := filepath.Join(mixedSub, "keep.tmp")
+
+	writeFile(t, oldFile, 1000)
+	writeFile(t, recentFile, 2000)
+	writeFile(t, oldInEmptySub, 400)
+	writeFile(t, oldInMixedSub, 600)
+	writeFile(t, recentInMixedSub, 800)
+
+	oldTime := time.Now().Add(-48 * time.Hour)
+	for _, p := range []string{oldFile, oldInEmptySub, oldInMixedSub, oldEmptySub} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 심볼릭 링크는 삭제되지 않아야 함
+	linkPath := filepath.Join(dir, "keep_link")
+	if err := os.Symlink(recentFile, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	sr := scanner.ScanResult{
+		Item: scanner.CacheItem{
+			Name:   "임시 파일",
+			Path:   dir,
+			Type:   scanner.TypeDir,
+			MinAge: 24 * time.Hour,
+		},
+		Size:   2000,
+		Exists: true,
+	}
+
+	results := cleaner.Clean([]scanner.ScanResult{sr}, false)
+	if len(results) != 1 || !results[0].Success {
+		t.Fatalf("정리 실패: %+v", results)
+	}
+
+	wantFreed := int64(1000 + 400 + 600)
+	if results[0].Freed != wantFreed {
+		t.Errorf("Freed 불일치: 기대 %d, 실제 %d", wantFreed, results[0].Freed)
+	}
+
+	// 오래된 파일과 빈 오래된 하위 디렉토리는 삭제됨
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Error("오래된 파일이 삭제되어야 합니다")
+	}
+	if _, err := os.Stat(oldEmptySub); !os.IsNotExist(err) {
+		t.Error("비워진 오래된 하위 디렉토리가 삭제되어야 합니다")
+	}
+	if _, err := os.Stat(oldInMixedSub); !os.IsNotExist(err) {
+		t.Error("하위 디렉토리 내 오래된 파일이 삭제되어야 합니다")
+	}
+
+	// 최근 파일, 최근 파일이 남은 하위 디렉토리, 심볼릭 링크, 루트 디렉토리는 유지됨
+	if _, err := os.Stat(recentFile); os.IsNotExist(err) {
+		t.Error("최근 파일은 유지되어야 합니다")
+	}
+	if _, err := os.Stat(recentInMixedSub); os.IsNotExist(err) {
+		t.Error("하위 디렉토리 내 최근 파일은 유지되어야 합니다")
+	}
+	if _, err := os.Stat(mixedSub); os.IsNotExist(err) {
+		t.Error("최근 파일이 남은 하위 디렉토리는 유지되어야 합니다")
+	}
+	if _, err := os.Lstat(linkPath); os.IsNotExist(err) {
+		t.Error("심볼릭 링크는 유지되어야 합니다")
+	}
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		t.Error("루트 임시 디렉토리 자체는 유지되어야 합니다")
 	}
 }
 

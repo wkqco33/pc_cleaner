@@ -3,6 +3,7 @@ package scanner
 import (
 	"os"
 	"path/filepath"
+	"time"
 )
 
 func linuxItems() []CacheItem {
@@ -15,6 +16,20 @@ func linuxItems() []CacheItem {
 			Path:     filepath.Join(cache, "thumbnails"),
 			Type:     TypeDir,
 			Category: "시스템",
+		},
+		{
+			Name:     "/tmp 임시 파일",
+			Path:     "/tmp",
+			Type:     TypeDir,
+			Category: "시스템",
+			MinAge:   24 * time.Hour,
+		},
+		{
+			Name:     "/var/tmp 임시 파일",
+			Path:     "/var/tmp",
+			Type:     TypeDir,
+			Category: "시스템",
+			MinAge:   7 * 24 * time.Hour,
 		},
 		{
 			Name:     "Journald 로그 정리",

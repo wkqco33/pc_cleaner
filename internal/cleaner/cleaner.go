@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/wkqco33/pc_cleaner/internal/scanner"
 	"github.com/wkqco33/wcli/rich"
@@ -56,7 +57,11 @@ func CleanTo(out io.Writer, results []scanner.ScanResult, dryRun bool) []Result 
 
 		switch r.Item.Type {
 		case scanner.TypeDir:
-			res.Freed, res.Error = cleanDir(r.Item.Path)
+			if r.Item.MinAge > 0 {
+				res.Freed, res.Error = cleanDirWithMinAge(r.Item.Path, r.Item.MinAge)
+			} else {
+				res.Freed, res.Error = cleanDir(r.Item.Path)
+			}
 			res.Success = res.Error == nil
 		case scanner.TypeGlob:
 			res.Freed, res.Error = cleanGlob(r.Item.Path)
@@ -114,6 +119,92 @@ func cleanDir(path string) (int64, error) {
 	}
 
 	return freed, lastErr
+}
+
+// cleanDirWithMinAge removes regular files older than minAge and any resulting
+// empty subdirectories older than minAge, while preserving recent files,
+// symlinks, sockets, pipes, and devices.
+func cleanDirWithMinAge(root string, minAge time.Duration) (int64, error) {
+	cutoff := time.Now().Add(-minAge)
+	freed, _, err := cleanDirOlderThan(root, cutoff, false)
+	return freed, err
+}
+
+func cleanDirOlderThan(dir string, cutoff time.Time, removeSelf bool) (int64, bool, error) {
+	var dirModTime time.Time
+	if removeSelf {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			if os.IsPermission(err) {
+				return 0, false, nil
+			}
+			return 0, false, err
+		}
+		dirModTime = info.ModTime()
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if removeSelf && os.IsPermission(err) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("읽기 실패: %w", err)
+	}
+
+	var freed int64
+	var lastErr error
+	allRemoved := true
+
+	for _, entry := range entries {
+		fullPath := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(fullPath)
+		if err != nil {
+			allRemoved = false
+			continue
+		}
+
+		mode := info.Mode()
+		switch {
+		case mode&os.ModeSymlink != 0:
+			allRemoved = false
+		case info.IsDir():
+			f, subEmpty, subErr := cleanDirOlderThan(fullPath, cutoff, true)
+			freed += f
+			if !subEmpty {
+				allRemoved = false
+			}
+			if subErr != nil {
+				lastErr = subErr
+			}
+		case mode.IsRegular():
+			if info.ModTime().After(cutoff) {
+				allRemoved = false
+				continue
+			}
+			size := info.Size()
+			if err := os.Remove(fullPath); err != nil {
+				allRemoved = false
+				if !os.IsPermission(err) {
+					lastErr = err
+				}
+				continue
+			}
+			freed += size
+		default:
+			// 소켓, 파이프, 디바이스 등 특수 파일은 건너뜀
+			allRemoved = false
+		}
+	}
+
+	if removeSelf && allRemoved && !dirModTime.After(cutoff) {
+		if err := os.Remove(dir); err != nil {
+			allRemoved = false
+		}
+	} else if removeSelf && dirModTime.After(cutoff) {
+		allRemoved = false
+	}
+
+	return freed, allRemoved, lastErr
 }
 
 // cleanGlob deletes the contents of every directory (or each file) matching the

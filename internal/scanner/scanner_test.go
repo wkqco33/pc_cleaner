@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wkqco33/pc_cleaner/internal/scanner"
 )
@@ -179,6 +180,53 @@ func TestScanItem_GlobNoMatch(t *testing.T) {
 	r := scanner.Scan([]scanner.CacheItem{item})[0]
 	if r.Exists {
 		t.Error("매칭이 없으면 Exists=false 여야 합니다")
+	}
+}
+
+// TestScanItem_DirWithMinAge: MinAge가 설정된 경우 오래된 일반 파일만 용량에 합산해야 함
+func TestScanItem_DirWithMinAge(t *testing.T) {
+	dir := t.TempDir()
+	oldFile := filepath.Join(dir, "old.tmp")
+	recentFile := filepath.Join(dir, "recent.tmp")
+	subDir := filepath.Join(dir, "sub")
+	if err := os.Mkdir(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldNested := filepath.Join(subDir, "nested_old.tmp")
+
+	writeFile(t, oldFile, 1000)
+	writeFile(t, recentFile, 2000)
+	writeFile(t, oldNested, 500)
+
+	oldTime := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(oldFile, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(oldNested, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 심볼릭 링크는 대상이 오래되었더라도 스캔에서 제외해야 함
+	linkPath := filepath.Join(dir, "link.tmp")
+	_ = os.Symlink(oldFile, linkPath)
+
+	item := scanner.CacheItem{
+		Name:   "임시 파일",
+		Path:   dir,
+		Type:   scanner.TypeDir,
+		MinAge: 24 * time.Hour,
+	}
+
+	r := scanner.Scan([]scanner.CacheItem{item})[0]
+	if !r.Exists {
+		t.Fatal("경로가 존재해야 합니다")
+	}
+	if r.Error != nil {
+		t.Fatalf("예상치 못한 오류: %v", r.Error)
+	}
+	want := int64(1000 + 500)
+	if r.Size != want {
+		t.Errorf("MinAge 스캔 용량 불일치: 기대 %d, 실제 %d", want, r.Size)
 	}
 }
 

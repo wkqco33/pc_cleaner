@@ -3,10 +3,15 @@ package scanner
 import (
 	"os"
 	"path/filepath"
+	"time"
 )
 
 func darwinItems() []CacheItem {
 	home, _ := os.UserHomeDir()
+	tmpDir := os.Getenv("TMPDIR")
+	if tmpDir == "" {
+		tmpDir = os.TempDir()
+	}
 
 	return []CacheItem{
 		{
@@ -14,6 +19,20 @@ func darwinItems() []CacheItem {
 			Path:     filepath.Join(home, "Library", "Caches"),
 			Type:     TypeDir,
 			Category: "시스템",
+		},
+		{
+			Name:     "사용자 임시 파일 ($TMPDIR)",
+			Path:     filepath.Clean(tmpDir),
+			Type:     TypeDir,
+			Category: "시스템",
+			MinAge:   24 * time.Hour,
+		},
+		{
+			Name:     "/tmp 임시 파일",
+			Path:     "/tmp",
+			Type:     TypeDir,
+			Category: "시스템",
+			MinAge:   24 * time.Hour,
 		},
 		{
 			Name:     "앱 로그",
