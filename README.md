@@ -69,7 +69,7 @@ go build -o pcc .
 LLM(기본값: Ollama)을 활용하여 캐시 항목들의 위험도를 평가하고 최적의 정리 계획을 리포트 및 실행합니다.
 
 ```bash
-# 기본 AI 분석 및 스마트 정리 (기본 Ollama llama3.2:latest)
+# 기본 AI 분석 및 스마트 정리 (기본 Ollama deepseek-v4.1-flash:1214-cloud)
 ./pcc ai
 
 # 자연어 지시사항과 함께 실행

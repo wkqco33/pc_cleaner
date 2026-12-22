@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 기본 Ollama 모델을 `deepseek-v4.1-flash:1214-cloud`로 변경 (기존 `llama3.2:latest`)
+
 ### Added
 
 - 비대화형 실행을 위한 `--yes`, `--no-input`, `--quiet`, `--no-color` 플래그

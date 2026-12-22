@@ -12,7 +12,7 @@ const (
 
 const (
 	DefaultProvider = ProviderOllama
-	DefaultModel    = "llama3.2:latest"
+	DefaultModel    = "deepseek-v4.1-flash:1214-cloud"
 	DefaultBaseURL  = "http://localhost:11434/v1"
 	DefaultTimeout  = 60 * time.Second
 )
